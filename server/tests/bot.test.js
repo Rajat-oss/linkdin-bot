@@ -186,7 +186,19 @@ test('Full-stack LinkedIn Bot Auth, API & Scheduler lifecycle', async (t) => {
   assert.equal(studioData.post.hasPhoto, true);
   assert.ok(studioData.post.studioImageAsset.startsWith('/assets/'));
 
-  // 8. Logout clears session
+  // 8. Cron tick endpoint respects CRON_SECRET and schedulerRunning state
+  process.env.CRON_SECRET = 'test-cron-secret';
+  const badCron = await fetch(`${baseUrl}/api/cron/tick`);
+  assert.equal(badCron.status, 401);
+
+  const pausedCron = await fetch(`${baseUrl}/api/cron/tick`, {
+    headers: { Authorization: 'Bearer test-cron-secret' },
+  });
+  assert.equal(pausedCron.status, 200);
+  assert.equal((await pausedCron.json()).skipped, true);
+  delete process.env.CRON_SECRET;
+
+  // 9. Logout clears session
   const logoutRes = await fetch(`${baseUrl}/api/auth/logout`, {
     method: 'POST',
     headers: authHeaders,

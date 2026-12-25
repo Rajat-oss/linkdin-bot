@@ -90,7 +90,7 @@ export async function verifyAccessToken(accessToken) {
   };
 }
 
-async function uploadImageToLinkedIn(imagePath, authorUrn, accessToken) {
+async function uploadImageToLinkedIn(imageBuffer, authorUrn, accessToken) {
   const initRes = await fetch('https://api.linkedin.com/rest/images?action=initializeUpload', {
     method: 'POST',
     headers: {
@@ -111,14 +111,13 @@ async function uploadImageToLinkedIn(imagePath, authorUrn, accessToken) {
     throw new Error(`LinkedIn image init failed (${initRes.status}): ${JSON.stringify(initData).slice(0, 200)}`);
   }
 
-  const fileBytes = fs.readFileSync(imagePath);
   const putRes = await fetch(initData.value.uploadUrl, {
     method: 'PUT',
     headers: {
       Authorization: `Bearer ${accessToken}`,
       'Content-Type': 'image/png',
     },
-    body: fileBytes,
+    body: imageBuffer,
   });
 
   if (!putRes.ok) {
@@ -129,7 +128,7 @@ async function uploadImageToLinkedIn(imagePath, authorUrn, accessToken) {
   return initData.value.image;
 }
 
-export async function publishPostToLinkedIn(post, env, assetsDir) {
+export async function publishPostToLinkedIn(post, env, assetsDir, db = null) {
   const accountKey = post.account === 'company' ? 'company' : 'personal';
   const authorUrn = accountKey === 'company' ? env.organizationUrn : env.personUrn;
 
@@ -160,12 +159,25 @@ export async function publishPostToLinkedIn(post, env, assetsDir) {
       post.studioImageAsset ? path.basename(post.studioImageAsset) : null,
     ].filter(Boolean);
 
+    let imageBuffer = null;
     const foundPath = candidates
       .map((name) => path.join(assetsDir, name))
       .find((full) => fs.existsSync(full));
 
     if (foundPath) {
-      imageUrn = await uploadImageToLinkedIn(foundPath, authorUrn, env.accessToken);
+      imageBuffer = fs.readFileSync(foundPath);
+    } else if (db) {
+      for (const name of candidates) {
+        const asset = await db.getAsset(name);
+        if (asset?.data_base64) {
+          imageBuffer = Buffer.from(asset.data_base64, 'base64');
+          break;
+        }
+      }
+    }
+
+    if (imageBuffer) {
+      imageUrn = await uploadImageToLinkedIn(imageBuffer, authorUrn, env.accessToken);
     }
   }
 

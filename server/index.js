@@ -63,6 +63,22 @@ export function createApp(options = {}) {
   app.post('/api/auth/logout', auth.handleLogout);
   app.get('/api/auth/me', auth.handleMe);
 
+  // Vercel Cron / External Scheduler Webhook (protected by CRON_SECRET)
+  app.all('/api/cron/tick', async (req, res) => {
+    const cronSecret = process.env.CRON_SECRET;
+    if (cronSecret) {
+      const authHeader = req.headers.authorization || '';
+      if (authHeader !== `Bearer ${cronSecret}`) {
+        return res.status(401).json({ error: 'Invalid CRON_SECRET' });
+      }
+    }
+    if (!scheduler.isRunning()) {
+      return res.json({ ok: true, skipped: true, reason: 'Scheduler is paused' });
+    }
+    const result = await scheduler.runTick({ trigger: 'cron' });
+    return res.json({ ok: true, result });
+  });
+
   // Protect assets and all bot/queue API routes
   app.use('/assets', auth.requireAuth, express.static(store.assetsDir));
   app.get('/assets/:filename', auth.requireAuth, async (req, res, next) => {
@@ -269,7 +285,7 @@ export function createApp(options = {}) {
         hasPhoto: Boolean(filename),
         imageFile: filename,
       };
-      const result = await publishPostToLinkedIn(tempPost, effectiveEnv, store.assetsDir);
+      const result = await publishPostToLinkedIn(tempPost, effectiveEnv, store.assetsDir, store.db);
       store.appendLog(
         result.dryRun ? 'info' : 'success',
         `${result.dryRun ? '[MANUAL DRY-RUN]' : '[MANUAL LIVE]'} Published ${id} (${tempPost.account}) -> ${result.urn}`

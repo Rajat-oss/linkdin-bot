@@ -20,7 +20,7 @@ export function createScheduler(store, { pollIntervalMs = 15000, publisher = pub
     inFlight.add(post.id);
     try {
       const env = store.getEnv();
-      const result = await publisher(post, env, store.assetsDir);
+      const result = await publisher(post, env, store.assetsDir, store.db);
       post.status = 'posted';
       post.postedAt = new Date().toISOString();
       post.linkedinPostUrn = result.urn;

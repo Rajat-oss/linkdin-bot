@@ -7,8 +7,9 @@ import { DEFAULT_POSTS } from './defaultPosts.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const ROOT_DIR = path.resolve(__dirname, '..');
-export const DEFAULT_DATA_DIR = path.join(__dirname, 'data');
-export const DEFAULT_ASSETS_DIR = path.join(__dirname, 'assets');
+const WRITABLE_BASE = process.env.VERCEL ? '/tmp/cikka-bot' : __dirname;
+export const DEFAULT_DATA_DIR = path.join(WRITABLE_BASE, 'data');
+export const DEFAULT_ASSETS_DIR = path.join(WRITABLE_BASE, 'assets');
 export const DEFAULT_ENV_PATH = path.join(ROOT_DIR, '.env');
 
 export const ACCOUNTS = {
@@ -108,7 +109,11 @@ export function createStore({
     if (process.env.NEON_FUNCTION_HOST_SUFFIX) {
       lines.push(`NEON_FUNCTION_HOST_SUFFIX=${process.env.NEON_FUNCTION_HOST_SUFFIX}`);
     }
-    fs.writeFileSync(envPath, lines.join('\n') + '\n', 'utf8');
+    try {
+      fs.writeFileSync(envPath, lines.join('\n') + '\n', 'utf8');
+    } catch {
+      // Read-only filesystem (e.g. Vercel serverless); persisted in Neon Postgres
+    }
   }
 
   function createInitialQueue(startDate = '2026-12-26') {
