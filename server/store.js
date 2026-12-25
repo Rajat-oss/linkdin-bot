@@ -86,6 +86,7 @@ export function createStore({
       `AUTH_EMAIL=${process.env.AUTH_EMAIL || 'sujal@cikka.club'}`,
       `AUTH_PASSWORD=${process.env.AUTH_PASSWORD || 'sujal@cikka.clubsujal@cikka.club'}`,
       `AUTH_SESSION_SECRET=${process.env.AUTH_SESSION_SECRET || ''}`,
+      `CRON_SECRET=${process.env.CRON_SECRET || ''}`,
       '',
       `LINKEDIN_CLIENT_ID=${envConfig.clientId}`,
       `LINKEDIN_CLIENT_SECRET=${envConfig.clientSecret}`,
