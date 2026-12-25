@@ -41,8 +41,22 @@ export function createApp(options = {}) {
     };
   }
 
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, schedulerRunning: scheduler.isRunning(), uptimeSec: Math.round(process.uptime()) });
+  app.get('/api/health', async (_req, res) => {
+    let dbConnected = false;
+    if (store.db) {
+      try {
+        dbConnected = await store.db.ping();
+      } catch {
+        dbConnected = false;
+      }
+    }
+    res.json({
+      ok: true,
+      database: store.db ? 'neon-postgres' : 'local-json',
+      dbConnected,
+      schedulerRunning: scheduler.isRunning(),
+      uptimeSec: Math.round(process.uptime()),
+    });
   });
 
   app.post('/api/auth/login', auth.handleLogin);
@@ -51,6 +65,17 @@ export function createApp(options = {}) {
 
   // Protect assets and all bot/queue API routes
   app.use('/assets', auth.requireAuth, express.static(store.assetsDir));
+  app.get('/assets/:filename', auth.requireAuth, async (req, res, next) => {
+    if (!store.db) return next();
+    try {
+      const asset = await store.db.getAsset(req.params.filename);
+      if (!asset) return next();
+      res.setHeader('Content-Type', asset.content_type || 'image/png');
+      return res.send(Buffer.from(asset.data_base64, 'base64'));
+    } catch {
+      return next();
+    }
+  });
   app.use('/api', (req, res, next) => {
     if (req.path === '/oauth/callback') return next();
     return auth.requireAuth(req, res, next);
@@ -341,15 +366,20 @@ export function createApp(options = {}) {
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const port = Number(process.env.PORT) || 3847;
-  const { app, scheduler } = createApp();
-  const server = app.listen(port, () => {
-    console.log(`Cikka Club LinkedIn Bot server running on http://localhost:${port}`);
-  });
+  const { app, store, scheduler } = createApp();
+  store.init().then((info) => {
+    const server = app.listen(port, () => {
+      console.log(`Cikka Club LinkedIn Bot server running on http://localhost:${port} (db: ${info.database})`);
+    });
 
-  const shutdown = () => {
-    scheduler.stop();
-    server.close(() => process.exit(0));
-  };
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
+    const shutdown = () => {
+      scheduler.stop();
+      server.close(() => process.exit(0));
+    };
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+  }).catch((err) => {
+    console.error('Failed to initialize store:', err);
+    process.exit(1);
+  });
 }

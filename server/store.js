@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
+import { createNeonDb } from './db.js';
 import { DEFAULT_POSTS } from './defaultPosts.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -50,6 +51,8 @@ export function createStore({
   dataDir = DEFAULT_DATA_DIR,
   assetsDir = DEFAULT_ASSETS_DIR,
   envPath = DEFAULT_ENV_PATH,
+  databaseUrl = process.env.DATABASE_URL,
+  useDatabase = true,
 } = {}) {
   fs.mkdirSync(dataDir, { recursive: true });
   fs.mkdirSync(assetsDir, { recursive: true });
@@ -59,6 +62,9 @@ export function createStore({
   if (fs.existsSync(envPath)) {
     dotenv.config({ path: envPath, override: true });
   }
+
+  const effectiveDbUrl = useDatabase ? (databaseUrl || process.env.DATABASE_URL || '') : '';
+  const db = effectiveDbUrl ? createNeonDb(effectiveDbUrl) : null;
 
   let envConfig = {
     dryRun: process.env.DRY_RUN !== 'false',
@@ -87,6 +93,21 @@ export function createStore({
       `LINKEDIN_ORGANIZATION_URN=${envConfig.organizationUrn}`,
       `LINKEDIN_ACCESS_TOKEN=${envConfig.accessToken}`,
     ];
+    if (process.env.DATABASE_URL) {
+      lines.push('', `DATABASE_URL=${process.env.DATABASE_URL}`);
+    }
+    if (process.env.DATABASE_URL_UNPOOLED) {
+      lines.push(`DATABASE_URL_UNPOOLED=${process.env.DATABASE_URL_UNPOOLED}`);
+    }
+    if (process.env.NEON_BRANCH) {
+      lines.push(`NEON_BRANCH=${process.env.NEON_BRANCH}`);
+    }
+    if (process.env.NEON_BRANCH_ID) {
+      lines.push(`NEON_BRANCH_ID=${process.env.NEON_BRANCH_ID}`);
+    }
+    if (process.env.NEON_FUNCTION_HOST_SUFFIX) {
+      lines.push(`NEON_FUNCTION_HOST_SUFFIX=${process.env.NEON_FUNCTION_HOST_SUFFIX}`);
+    }
     fs.writeFileSync(envPath, lines.join('\n') + '\n', 'utf8');
   }
 
@@ -129,6 +150,11 @@ export function createStore({
     const tmpPath = `${queuePath}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(queue, null, 2), 'utf8');
     fs.renameSync(tmpPath, queuePath);
+    if (db) {
+      db.saveQueueState(queue).catch((err) => {
+        console.error('Neon saveQueueState error:', err.message);
+      });
+    }
   }
 
   function appendLog(level, message) {
@@ -140,6 +166,11 @@ export function createStore({
     });
     if (queue.logs.length > 200) {
       queue.logs = queue.logs.slice(0, 200);
+    }
+    if (db) {
+      db.appendLog(level, message).catch((err) => {
+        console.error('Neon appendLog error:', err.message);
+      });
     }
   }
 
@@ -175,6 +206,11 @@ export function createStore({
     queue.bot.dryRun = envConfig.dryRun;
     persistEnv();
     saveQueue();
+    if (db) {
+      db.saveSettings(envConfig).catch((err) => {
+        console.error('Neon saveSettings error:', err.message);
+      });
+    }
     return getPublicEnv();
   }
 
@@ -184,15 +220,51 @@ export function createStore({
       throw new Error('Invalid image dataUrl');
     }
     const ext = match[1] === 'jpeg' ? 'jpg' : 'png';
+    const contentType = ext === 'jpg' ? 'image/jpeg' : 'image/png';
     const safeId = String(postId).replace(/[^a-zA-Z0-9_-]/g, '_');
     const filename = `${safeId}.${ext}`;
     const filePath = path.join(assetsDir, filename);
     fs.writeFileSync(filePath, Buffer.from(match[2], 'base64'));
+    if (db) {
+      db.saveAsset(filename, contentType, match[2]).catch((err) => {
+        console.error('Neon saveAsset error:', err.message);
+      });
+    }
     return filename;
   }
 
+  async function init() {
+    if (!db) return { database: 'local-json' };
+    try {
+      await db.initSchema();
+      const remoteQueue = await db.loadQueueState();
+      if (remoteQueue && Array.isArray(remoteQueue.posts) && remoteQueue.posts.length > 0) {
+        queue = remoteQueue;
+        if (!queue.accounts) queue.accounts = ACCOUNTS;
+        fs.writeFileSync(queuePath, JSON.stringify(queue, null, 2), 'utf8');
+      } else {
+        await db.saveQueueState(queue);
+        await db.appendLog('info', 'Seeded Neon Postgres database with initial queue.');
+      }
+
+      const remoteSettings = await db.loadSettings();
+      if (remoteSettings) {
+        envConfig = {
+          ...envConfig,
+          ...remoteSettings,
+        };
+      }
+      return { database: 'neon-postgres' };
+    } catch (err) {
+      console.error('Neon Postgres connection failed, falling back to local JSON:', err.message);
+      return { database: 'local-json-fallback', error: err.message };
+    }
+  }
+
   return {
+    db,
     assetsDir,
+    init,
     getQueue: () => queue,
     setQueue: (nextQueue) => {
       queue = nextQueue;

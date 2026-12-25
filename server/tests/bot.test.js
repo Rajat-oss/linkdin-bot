@@ -23,6 +23,7 @@ test('Full-stack LinkedIn Bot Auth, API & Scheduler lifecycle', async (t) => {
     assetsDir: ctx.assetsDir,
     envPath: ctx.envPath,
     pollIntervalMs: 60000,
+    useDatabase: false,
     auth: {
       email: 'sujal@cikka.club',
       password: 'sujal@cikka.clubsujal@cikka.club',

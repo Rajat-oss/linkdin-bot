@@ -4,3 +4,4 @@ client/dist/
 .env
 server/data/queue.json
 server/assets/*.png
+.neon
