@@ -1,0 +1,21 @@
+{
+  "name": "cikka-linkedin-bot",
+  "version": "1.0.0",
+  "description": "Cikka Club LinkedIn Workspace, 36-Post Studio & Real Scheduled Auto-Publishing Bot",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -n SERVER,CLIENT -c cyan,green \"node server/index.js\" \"npm --prefix client run dev\"",
+    "server": "node server/index.js",
+    "build": "npm --prefix client run build",
+    "start": "node server/index.js",
+    "test": "node --test server/tests/bot.test.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}
