@@ -44,10 +44,11 @@ export default function SettingsPage({
 
   useEffect(() => {
     setDryRun(env.dryRun !== false);
-    if (env.clientId) setClientId(env.clientId);
-    if (env.personUrn) setPersonUrn(env.personUrn);
-    if (env.organizationUrn) setOrganizationUrn(env.organizationUrn);
-  }, [env]);
+    setClientId(env.clientId || '');
+    setPersonUrn(env.personUrn || '');
+    setOrganizationUrn(env.organizationUrn || '');
+    // Only when a saved value changes: the 15s refresh must not undo unsaved edits.
+  }, [env.dryRun, env.clientId, env.personUrn, env.organizationUrn]);
 
   const daysLeft = env.tokenExpiresAt
     ? Math.floor((Date.parse(env.tokenExpiresAt) - Date.now()) / 86400000)

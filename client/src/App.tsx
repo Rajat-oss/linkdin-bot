@@ -257,7 +257,7 @@ export default function App() {
       });
       setEnv(res.state.env);
       setQueue(res.state.queue);
-      showToast('Saved LinkedIn settings to .env');
+      showToast('Settings saved');
     } catch (err) {
       showToast(`Save failed: ${err instanceof Error ? err.message : 'Unknown error'}`);
     }

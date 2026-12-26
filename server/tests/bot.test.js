@@ -205,6 +205,16 @@ test('Full-stack LinkedIn Bot Auth, API & Scheduler lifecycle', async (t) => {
   assert.equal((await pausedCron.json()).skipped, true);
   delete process.env.CRON_SECRET;
 
+  // Settings: bare IDs are completed, wrong-field URNs are refused, fields can be cleared.
+  const save = (body) =>
+    fetch(`${baseUrl}/api/bot/settings`, { method: 'POST', headers: authHeaders, body: JSON.stringify(body) });
+  const good = await (await save({ personUrn: 'AbC123', organizationUrn: '12345678' })).json();
+  assert.equal(good.state.env.personUrn, 'urn:li:person:AbC123');
+  assert.equal(good.state.env.organizationUrn, 'urn:li:organization:12345678');
+  assert.equal((await save({ personUrn: 'urn:li:organization:12345678' })).status, 400);
+  const cleared = await (await save({ organizationUrn: '' })).json();
+  assert.equal(cleared.state.env.organizationUrn, '');
+
   // 9. Logout clears session
   const logoutRes = await fetch(`${baseUrl}/api/auth/logout`, {
     method: 'POST',

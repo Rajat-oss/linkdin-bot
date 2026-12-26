@@ -152,7 +152,11 @@ export function createApp(options = {}) {
   });
 
   app.post('/api/bot/settings', (req, res) => {
-    store.updateEnv({ ...req.body, tokenExpiresAt: null });
+    try {
+      store.updateEnv({ ...req.body, tokenExpiresAt: null });
+    } catch (err) {
+      return res.status(400).json({ error: err.message });
+    }
     store.appendLog('info', 'Updated LinkedIn API credentials & settings.');
     store.saveQueue();
     res.json({ ok: true, state: getStatePayload() });
@@ -162,7 +166,8 @@ export function createApp(options = {}) {
     try {
       const env = store.getEnv();
       const profile = await verifyAccessToken(env.accessToken);
-      if (profile.personUrn && !env.personUrn) {
+      // The token says who it belongs to, so it overrides a mistyped URN.
+      if (profile.personUrn && profile.personUrn !== env.personUrn) {
         store.updateEnv({ personUrn: profile.personUrn });
       }
       store.appendLog('success', `Verified LinkedIn token for ${profile.name}`);

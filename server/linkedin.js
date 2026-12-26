@@ -19,7 +19,7 @@ export function buildOAuthAuthorizeUrl(env, state, mode = 'both') {
   }
   const scopes = ['openid', 'profile', 'email', 'w_member_social'];
   // Company scopes need Community Management API approval; asking without it fails the whole login.
-  if (mode === 'company' || (mode === 'both' && env.organizationUrn)) {
+  if (process.env.LINKEDIN_COMPANY_ACCESS === 'true' && mode !== 'personal') {
     scopes.push('w_organization_social');
   }
   const params = new URLSearchParams({

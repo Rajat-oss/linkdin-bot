@@ -211,7 +211,27 @@ export function createStore({
     };
   }
 
-  function updateEnv(patch) {
+  // Accepts a full URN or just the ID, and rejects one pasted into the wrong field.
+  function toUrn(value, type, label) {
+    const text = value.trim();
+    if (!text) return '';
+    const urn = text.startsWith('urn:') ? text : `urn:li:${type}:${text}`;
+    const id = type === 'organization' ? '\\d+' : '[A-Za-z0-9_-]+';
+    if (!new RegExp(`^urn:li:${type}:${id}$`).test(urn)) {
+      throw new Error(`${label} must look like urn:li:${type}:${type === 'organization' ? '12345678' : 'AbC123xyz'}`);
+    }
+    return urn;
+  }
+
+  function updateEnv(input) {
+    // Validate both before changing anything, so a bad value saves nothing.
+    const patch = { ...input };
+    if (typeof patch.personUrn === 'string') {
+      patch.personUrn = toUrn(patch.personUrn, 'person', 'Personal Person URN');
+    }
+    if (typeof patch.organizationUrn === 'string') {
+      patch.organizationUrn = toUrn(patch.organizationUrn, 'organization', 'Company Org URN');
+    }
     if (typeof patch.dryRun === 'boolean') envConfig.dryRun = patch.dryRun;
     if (typeof patch.clientId === 'string') envConfig.clientId = patch.clientId.trim();
     if (typeof patch.clientSecret === 'string' && patch.clientSecret.trim()) {
@@ -267,7 +287,11 @@ export function createStore({
     }
     const remoteSettings = await db.loadSettings();
     if (remoteSettings) {
-      const saved = Object.entries(remoteSettings).filter(([, v]) => v !== '');
+      // An emptied URN stays empty. The redirect URI always comes from this deployment,
+      // so saving from a local copy cannot break the live login.
+      const saved = Object.entries(remoteSettings).filter(
+        ([k, v]) => k !== 'redirectUri' && (v !== '' || k.endsWith('Urn'))
+      );
       envConfig = { ...envConfig, ...Object.fromEntries(saved) };
     }
     dbReady = true;
