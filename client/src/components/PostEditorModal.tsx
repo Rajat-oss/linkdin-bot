@@ -52,7 +52,8 @@ export default function PostEditorModal({
     setHasPhoto(Boolean(post.hasPhoto));
 
     const v = post.visual || {};
-    setThemeStyle(v.themeStyle || 'billboard');
+    const resolvedTheme = v.chartId || (v.posterType === 'fact-chart' ? 'fact-market-share' : '') || v.themeStyle || 'billboard';
+    setThemeStyle(resolvedTheme);
     setArt3d(v.art3d !== undefined ? v.art3d : (post.id?.startsWith('cmp') ? 'cmp-03' : 'per-d1'));
     setMetric(v.metric || '');
     setAspect(v.aspect || '4:5');
@@ -71,6 +72,9 @@ export default function PostEditorModal({
     content,
     hasPhoto,
     visual: {
+      ...(themeStyle.startsWith('fact-')
+        ? { posterType: 'fact-chart', chartId: themeStyle }
+        : { posterType: undefined, chartId: undefined }),
       themeStyle,
       art3d,
       metric,

@@ -12,6 +12,8 @@ export interface AccountInfo {
 }
 
 export interface VisualSpec {
+  posterType?: string;
+  chartId?: string;
   themeStyle?: string;
   art3d?: string;
   metric?: string;
