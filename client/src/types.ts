@@ -66,6 +66,7 @@ export interface PublicEnv {
   organizationUrn?: string;
   redirectUri?: string;
   hasAccessToken?: boolean;
+  tokenExpiresAt?: string | null;
   personalReady?: boolean;
   companyReady?: boolean;
 }

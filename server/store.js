@@ -152,14 +152,34 @@ export function createStore({
     fs.writeFileSync(queuePath, JSON.stringify(queue, null, 2), 'utf8');
   }
 
+  // Database writes run in order; flush() lets a request wait for them before replying.
+  let pending = Promise.resolve();
+  let writeError = null;
+  let dbReady = false;
+
+  function track(task) {
+    pending = pending.then(task).catch((err) => {
+      writeError = err;
+      console.error('Neon write error:', err.message);
+    });
+  }
+
+  async function flush() {
+    await pending;
+    if (writeError) {
+      const err = writeError;
+      writeError = null;
+      throw new Error(`Database save failed: ${err.message}`);
+    }
+  }
+
   function saveQueue() {
     const tmpPath = `${queuePath}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(queue, null, 2), 'utf8');
     fs.renameSync(tmpPath, queuePath);
-    if (db) {
-      db.saveQueueState(queue).catch((err) => {
-        console.error('Neon saveQueueState error:', err.message);
-      });
+    if (db && dbReady) {
+      const snapshot = structuredClone(queue);
+      track(() => db.saveQueueState(snapshot));
     }
   }
 
@@ -173,11 +193,7 @@ export function createStore({
     if (queue.logs.length > 200) {
       queue.logs = queue.logs.slice(0, 200);
     }
-    if (db) {
-      db.appendLog(level, message).catch((err) => {
-        console.error('Neon appendLog error:', err.message);
-      });
-    }
+    if (db && dbReady) track(() => db.appendLog(level, message));
   }
 
   function getPublicEnv() {
@@ -189,6 +205,7 @@ export function createStore({
       organizationUrn: envConfig.organizationUrn,
       redirectUri: envConfig.redirectUri,
       hasAccessToken: hasToken,
+      tokenExpiresAt: envConfig.tokenExpiresAt || null,
       personalReady: Boolean(hasToken && envConfig.personUrn),
       companyReady: Boolean(hasToken && envConfig.organizationUrn),
     };
@@ -204,6 +221,8 @@ export function createStore({
     if (typeof patch.organizationUrn === 'string') envConfig.organizationUrn = patch.organizationUrn.trim();
     if (typeof patch.accessToken === 'string' && patch.accessToken.trim()) {
       envConfig.accessToken = patch.accessToken.trim();
+      // Unknown for a pasted token; OAuth supplies it.
+      envConfig.tokenExpiresAt = patch.tokenExpiresAt || null;
     }
     if (typeof patch.redirectUri === 'string' && patch.redirectUri.trim()) {
       envConfig.redirectUri = patch.redirectUri.trim();
@@ -212,10 +231,9 @@ export function createStore({
     queue.bot.dryRun = envConfig.dryRun;
     persistEnv();
     saveQueue();
-    if (db) {
-      db.saveSettings(envConfig).catch((err) => {
-        console.error('Neon saveSettings error:', err.message);
-      });
+    if (db && dbReady) {
+      const settings = { ...envConfig };
+      track(() => db.saveSettings(settings));
     }
     return getPublicEnv();
   }
@@ -231,39 +249,38 @@ export function createStore({
     const filename = `${safeId}.${ext}`;
     const filePath = path.join(assetsDir, filename);
     fs.writeFileSync(filePath, Buffer.from(match[2], 'base64'));
-    if (db) {
-      db.saveAsset(filename, contentType, match[2]).catch((err) => {
-        console.error('Neon saveAsset error:', err.message);
-      });
-    }
+    if (db && dbReady) track(() => db.saveAsset(filename, contentType, match[2]));
     return filename;
+  }
+
+  // Neon is the source of truth: re-read it so every instance sees the latest edits.
+  async function refresh() {
+    if (!db) return;
+    await pending;
+    if (!dbReady) await db.initSchema();
+    const remoteQueue = await db.loadQueueState();
+    if (remoteQueue) {
+      queue = { ...remoteQueue, accounts: remoteQueue.accounts || ACCOUNTS };
+    } else {
+      await db.saveQueueState(queue);
+      await db.appendLog('info', 'Seeded Neon Postgres database with initial queue.');
+    }
+    const remoteSettings = await db.loadSettings();
+    if (remoteSettings) {
+      const saved = Object.entries(remoteSettings).filter(([, v]) => v !== '');
+      envConfig = { ...envConfig, ...Object.fromEntries(saved) };
+    }
+    dbReady = true;
   }
 
   async function init() {
     if (!db) return { database: 'local-json' };
     try {
-      await db.initSchema();
-      const remoteQueue = await db.loadQueueState();
-      if (remoteQueue && Array.isArray(remoteQueue.posts) && remoteQueue.posts.length > 0) {
-        queue = remoteQueue;
-        if (!queue.accounts) queue.accounts = ACCOUNTS;
-        fs.writeFileSync(queuePath, JSON.stringify(queue, null, 2), 'utf8');
-      } else {
-        await db.saveQueueState(queue);
-        await db.appendLog('info', 'Seeded Neon Postgres database with initial queue.');
-      }
-
-      const remoteSettings = await db.loadSettings();
-      if (remoteSettings) {
-        envConfig = {
-          ...envConfig,
-          ...remoteSettings,
-        };
-      }
+      await refresh();
       return { database: 'neon-postgres' };
     } catch (err) {
-      console.error('Neon Postgres connection failed, falling back to local JSON:', err.message);
-      return { database: 'local-json-fallback', error: err.message };
+      console.error('Neon Postgres connection failed (will retry on next request):', err.message);
+      return { database: 'neon-unreachable', error: err.message };
     }
   }
 
@@ -271,6 +288,8 @@ export function createStore({
     db,
     assetsDir,
     init,
+    refresh,
+    flush,
     getQueue: () => queue,
     setQueue: (nextQueue) => {
       queue = nextQueue;

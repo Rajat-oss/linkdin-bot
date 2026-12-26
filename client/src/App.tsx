@@ -277,10 +277,23 @@ export default function App() {
     }
   };
 
+  // Images are drawn in the browser, so save them before the server needs them.
+  // JPEG keeps uploads under Vercel's request size limit.
+  const uploadPoster = async (post: QueuePost) => {
+    if (!post.hasPhoto || post.studioImageAsset) return;
+    const c = document.createElement('canvas');
+    drawPosterToCanvas(c, post);
+    await apiFetch(`/api/posts/${encodeURIComponent(post.id)}/image`, {
+      method: 'POST',
+      body: JSON.stringify({ dataUrl: c.toDataURL('image/jpeg', 0.92) }),
+    });
+  };
+
   const handleToggleConfirm = async (post: QueuePost) => {
     if (post.status === 'posted') return;
     const next = post.status === 'confirmed' ? 'draft' : 'confirmed';
     try {
+      if (next === 'confirmed') await uploadPoster(post);
       const res = await apiFetch<{ state: { queue: QueueData } }>(`/api/posts/${encodeURIComponent(post.id)}`, {
         method: 'PUT',
         body: JSON.stringify({ status: next }),
@@ -301,6 +314,7 @@ export default function App() {
     try {
       let latestQueue = queue;
       for (const p of visible) {
+        await uploadPoster(p);
         const res = await apiFetch<{ state: { queue: QueueData } }>(`/api/posts/${encodeURIComponent(p.id)}`, {
           method: 'PUT',
           body: JSON.stringify({ status: 'confirmed' }),
@@ -315,15 +329,9 @@ export default function App() {
   };
 
   const handlePublishNow = async (post: QueuePost) => {
+    if (!env.dryRun && !window.confirm(`Publish ${post.id} to LinkedIn now?`)) return;
     try {
-      if (post.hasPhoto && !post.studioImageAsset) {
-        const c = document.createElement('canvas');
-        drawPosterToCanvas(c, post);
-        await apiFetch(`/api/posts/${encodeURIComponent(post.id)}/image`, {
-          method: 'POST',
-          body: JSON.stringify({ dataUrl: c.toDataURL('image/png') }),
-        });
-      }
+      await uploadPoster(post);
       const res = await apiFetch<{
         outcome: { result: { dryRun: boolean } };
         state: { queue: QueueData };
@@ -345,14 +353,9 @@ export default function App() {
 
   const handleSyncPngs = async () => {
     const photoPosts = (queue.posts || []).filter((p) => p.hasPhoto && !p.studioImageAsset);
-    const tmp = document.createElement('canvas');
     try {
       for (const p of photoPosts) {
-        drawPosterToCanvas(tmp, p);
-        await apiFetch(`/api/posts/${encodeURIComponent(p.id)}/image`, {
-          method: 'POST',
-          body: JSON.stringify({ dataUrl: tmp.toDataURL('image/png') }),
-        });
+        await uploadPoster(p);
       }
       await syncFromBackend();
       showToast(`Synced ${photoPosts.length} minimal PNGs to server/assets/`);
@@ -383,7 +386,7 @@ export default function App() {
           drawPosterToCanvas(canvasEl, created);
           await apiFetch(`/api/posts/${encodeURIComponent(created.id)}/image`, {
             method: 'POST',
-            body: JSON.stringify({ dataUrl: canvasEl.toDataURL('image/png') }),
+            body: JSON.stringify({ dataUrl: canvasEl.toDataURL('image/jpeg', 0.92) }),
           });
         }
         await syncFromBackend();
@@ -398,7 +401,7 @@ export default function App() {
           drawPosterToCanvas(canvasEl, { ...editorState.post, ...payload });
           await apiFetch(`/api/posts/${encodeURIComponent(postId)}/image`, {
             method: 'POST',
-            body: JSON.stringify({ dataUrl: canvasEl.toDataURL('image/png') }),
+            body: JSON.stringify({ dataUrl: canvasEl.toDataURL('image/jpeg', 0.92) }),
           });
         }
         await syncFromBackend();
@@ -547,7 +550,7 @@ export default function App() {
         screens: studio.uploadedImages[post.id] || [],
         panZoom: studio.panZoom[post.id] || { zoom: 1, panY: 0 },
       });
-      const dataUrl = c.toDataURL('image/png');
+      const dataUrl = c.toDataURL('image/jpeg', 0.92);
       const res = await apiFetch<{ state: { queue: QueueData } }>('/api/studio/push-to-queue', {
         method: 'POST',
         body: JSON.stringify({

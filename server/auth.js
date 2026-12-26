@@ -104,6 +104,9 @@ export function createAuthManager({
     if (!checkRateLimit(ip)) {
       return res.status(429).json({ error: 'Too many login attempts. Please wait 15 minutes.' });
     }
+    if (process.env.VERCEL && !(process.env.AUTH_PASSWORD && process.env.AUTH_SESSION_SECRET)) {
+      return res.status(503).json({ error: 'Set AUTH_PASSWORD and AUTH_SESSION_SECRET in Vercel.' });
+    }
     const inputEmail = String(req.body?.email || '').trim().toLowerCase();
     const inputPassword = String(req.body?.password || '');
 

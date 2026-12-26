@@ -1,15 +1,26 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const LINKEDIN_VERSION = '202401';
+// LinkedIn retires each version after about a year; override with LINKEDIN_VERSION.
+const LINKEDIN_VERSION = process.env.LINKEDIN_VERSION || '202611';
+const timeout = () => AbortSignal.timeout(30000);
+
+// Posts API "little text": unescaped reserved characters cut off or reject the post.
+export function escapeCommentary(text) {
+  return String(text || '').replace(
+    /(^|\s)#([\p{L}\p{N}]+)(?![\p{L}\p{N}_])|([|{}@\[\]()<>#\\*_~])/gu,
+    (_m, lead, tag, reserved) => (tag ? `${lead}{hashtag|\\#|${tag}}` : `\\${reserved}`)
+  );
+}
 
 export function buildOAuthAuthorizeUrl(env, state, mode = 'both') {
   if (!env.clientId) {
     throw new Error('Missing LINKEDIN_CLIENT_ID in settings/.env');
   }
   const scopes = ['openid', 'profile', 'email', 'w_member_social'];
-  if (mode === 'company' || mode === 'both') {
-    scopes.push('w_organization_social', 'r_organization_social');
+  // Company scopes need Community Management API approval; asking without it fails the whole login.
+  if (mode === 'company' || (mode === 'both' && env.organizationUrn)) {
+    scopes.push('w_organization_social');
   }
   const params = new URLSearchParams({
     response_type: 'code',
@@ -90,7 +101,7 @@ export async function verifyAccessToken(accessToken) {
   };
 }
 
-async function uploadImageToLinkedIn(imageBuffer, authorUrn, accessToken) {
+async function uploadImageToLinkedIn(imageBuffer, authorUrn, accessToken, contentType) {
   const initRes = await fetch('https://api.linkedin.com/rest/images?action=initializeUpload', {
     method: 'POST',
     headers: {
@@ -115,7 +126,7 @@ async function uploadImageToLinkedIn(imageBuffer, authorUrn, accessToken) {
     method: 'PUT',
     headers: {
       Authorization: `Bearer ${accessToken}`,
-      'Content-Type': 'image/png',
+      'Content-Type': contentType,
     },
     body: imageBuffer,
   });
@@ -151,6 +162,10 @@ export async function publishPostToLinkedIn(post, env, assetsDir, db = null) {
     );
   }
 
+  if (String(post.content || '').length > 3000) {
+    throw new Error('Post is longer than LinkedIn\'s 3000 character limit');
+  }
+
   let imageUrn = null;
   if (post.hasPhoto) {
     const candidates = [
@@ -176,14 +191,16 @@ export async function publishPostToLinkedIn(post, env, assetsDir, db = null) {
       }
     }
 
-    if (imageBuffer) {
-      imageUrn = await uploadImageToLinkedIn(imageBuffer, authorUrn, env.accessToken);
+    if (!imageBuffer) {
+      throw new Error('Image is missing. Press "Sync PNGs" (or re-confirm the post) before publishing.');
     }
+    const contentType = imageBuffer[0] === 0xff ? 'image/jpeg' : 'image/png';
+    imageUrn = await uploadImageToLinkedIn(imageBuffer, authorUrn, env.accessToken, contentType);
   }
 
   const payload = {
     author: authorUrn,
-    commentary: post.content,
+    commentary: escapeCommentary(post.content),
     visibility: 'PUBLIC',
     distribution: {
       feedDistribution: 'MAIN_FEED',
@@ -203,8 +220,11 @@ export async function publishPostToLinkedIn(post, env, assetsDir, db = null) {
     };
   }
 
+  // If this request dies mid-flight LinkedIn may still have published, so never auto-retry it.
+  const uncertain = (message) => Object.assign(new Error(message), { uncertain: true });
   const postRes = await fetch('https://api.linkedin.com/rest/posts', {
     method: 'POST',
+    signal: timeout(),
     headers: {
       Authorization: `Bearer ${env.accessToken}`,
       'Content-Type': 'application/json',
@@ -212,8 +232,13 @@ export async function publishPostToLinkedIn(post, env, assetsDir, db = null) {
       'X-Restli-Protocol-Version': '2.0.0',
     },
     body: JSON.stringify(payload),
+  }).catch((err) => {
+    throw uncertain(`No reply from LinkedIn (${err.message}). Check your feed before retrying.`);
   });
 
+  if (postRes.status >= 500) {
+    throw uncertain(`LinkedIn error ${postRes.status}. Check your feed before retrying.`);
+  }
   if (!postRes.ok) {
     const errText = await postRes.text().catch(() => '');
     throw new Error(`LinkedIn publish failed (${postRes.status}): ${errText.slice(0, 260)}`);

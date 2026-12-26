@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { DEFAULT_POSTS } from '../defaultPosts.js';
 import { createApp } from '../index.js';
+import { escapeCommentary } from '../linkedin.js';
 
 function makeTempContext() {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cikka-bot-test-'));
@@ -15,6 +16,11 @@ function makeTempContext() {
     envPath: path.join(tmpRoot, '.env'),
   };
 }
+
+test('commentary is escaped for LinkedIn and hashtags stay tags', () => {
+  assert.equal(escapeCommentary('A (b) [c] x_y'), 'A \\(b\\) \\[c\\] x\\_y');
+  assert.equal(escapeCommentary('Go #UPI'), 'Go {hashtag|\\#|UPI}');
+});
 
 test('Full-stack LinkedIn Bot Auth, API & Scheduler lifecycle', async (t) => {
   const ctx = makeTempContext();
@@ -84,7 +90,7 @@ test('Full-stack LinkedIn Bot Auth, API & Scheduler lifecycle', async (t) => {
   assert.equal(stateData.env.dryRun, true);
 
   // 2. Create a due draft post & a due confirmed post
-  const pastIso = '2020-01-01T09:30:00+05:30';
+  const pastIso = new Date(Date.now() - 60000).toISOString();
   const draftRes = await fetch(`${baseUrl}/api/posts`, {
     method: 'POST',
     headers: authHeaders,
@@ -143,8 +149,9 @@ test('Full-stack LinkedIn Bot Auth, API & Scheduler lifecycle', async (t) => {
   const draftAfter = tick1Data.state.queue.posts.find((p) => p.id === 'test-draft-due');
   const confAfter = tick1Data.state.queue.posts.find((p) => p.id === 'test-confirmed-due');
   assert.equal(draftAfter.status, 'draft');
-  assert.equal(confAfter.status, 'posted');
-  assert.ok(confAfter.linkedinPostUrn);
+  // Dry-run is simulated only: the post must remain available for the live run.
+  assert.equal(confAfter.status, 'confirmed');
+  assert.ok(confAfter.dryRunAt);
 
   // 5. Second tick should NOT double-publish
   const tick2 = await fetch(`${baseUrl}/api/bot/tick`, {

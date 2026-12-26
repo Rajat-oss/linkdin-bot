@@ -30,7 +30,31 @@ export function createApp(options = {}) {
   app.use(cors({ origin: true, credentials: true }));
   app.use(express.json({ limit: '25mb' }));
 
-  const oauthStates = new Set();
+  // Signed rather than held in memory: the callback may reach a different serverless instance.
+  const signState = (ts) =>
+    `${ts}.${crypto.createHmac('sha256', store.getEnv().clientSecret || 'unset').update(String(ts)).digest('hex')}`;
+  const validState = (state) => {
+    const ts = Number(String(state).split('.')[0]);
+    return Date.now() - ts < 600000 && state === signState(ts);
+  };
+
+  // Load fresh data before each request and finish saving before replying.
+  async function syncDb(_req, res, next) {
+    try {
+      await store.refresh();
+    } catch (err) {
+      return res.status(503).json({ error: `Database unreachable: ${err.message}` });
+    }
+    const send = res.json.bind(res);
+    res.json = (body) => {
+      store.flush().then(
+        () => send(body),
+        (err) => send.call(res.status(500), { error: err.message })
+      );
+      return res;
+    };
+    return next();
+  }
 
   function getStatePayload() {
     return {
@@ -64,8 +88,11 @@ export function createApp(options = {}) {
   app.get('/api/auth/me', auth.handleMe);
 
   // Vercel Cron / External Scheduler Webhook (protected by CRON_SECRET)
-  app.all('/api/cron/tick', async (req, res) => {
+  app.all('/api/cron/tick', syncDb, async (req, res) => {
     const cronSecret = process.env.CRON_SECRET;
+    if (!cronSecret && process.env.VERCEL) {
+      return res.status(503).json({ error: 'Set CRON_SECRET in Vercel' });
+    }
     if (cronSecret) {
       const authHeader = req.headers.authorization || '';
       if (authHeader !== `Bearer ${cronSecret}`) {
@@ -80,6 +107,8 @@ export function createApp(options = {}) {
   });
 
   // Protect assets and all bot/queue API routes
+  // The dashboard's own JS/CSS must load before login; post images stay private.
+  app.use('/assets', express.static(path.join(ROOT_DIR, 'client', 'dist', 'assets')));
   app.use('/assets', auth.requireAuth, express.static(store.assetsDir));
   app.get('/assets/:filename', auth.requireAuth, async (req, res, next) => {
     if (!store.db) return next();
@@ -96,6 +125,7 @@ export function createApp(options = {}) {
     if (req.path === '/oauth/callback') return next();
     return auth.requireAuth(req, res, next);
   });
+  app.use('/api', syncDb);
 
   app.get('/api/state', (_req, res) => {
     res.json(getStatePayload());
@@ -122,7 +152,7 @@ export function createApp(options = {}) {
   });
 
   app.post('/api/bot/settings', (req, res) => {
-    store.updateEnv(req.body || {});
+    store.updateEnv({ ...req.body, tokenExpiresAt: null });
     store.appendLog('info', 'Updated LinkedIn API credentials & settings.');
     store.saveQueue();
     res.json({ ok: true, state: getStatePayload() });
@@ -147,8 +177,7 @@ export function createApp(options = {}) {
 
   app.get('/api/oauth/start', (req, res) => {
     try {
-      const state = crypto.randomBytes(16).toString('hex');
-      oauthStates.add(state);
+      const state = signState(Date.now());
       const url = buildOAuthAuthorizeUrl(store.getEnv(), state, String(req.query.mode || 'both'));
       res.redirect(url);
     } catch (err) {
@@ -162,18 +191,20 @@ export function createApp(options = {}) {
       if (error) {
         throw new Error(String(error_description || error));
       }
-      if (!state || !oauthStates.has(String(state))) {
+      if (!state || !validState(String(state))) {
         throw new Error('Invalid OAuth state');
       }
-      oauthStates.delete(String(state));
-
       const tokenInfo = await exchangeCodeForToken(String(code), store.getEnv());
       store.updateEnv({
         accessToken: tokenInfo.accessToken,
+        tokenExpiresAt: tokenInfo.expiresIn
+          ? new Date(Date.now() + tokenInfo.expiresIn * 1000).toISOString()
+          : null,
         personUrn: tokenInfo.personUrn || undefined,
       });
       store.appendLog('success', 'LinkedIn OAuth 2.0 connected and token saved.');
       store.saveQueue();
+      await store.flush();
       res.redirect('/?oauth=connected');
     } catch (err) {
       store.appendLog('error', `OAuth callback failed: ${err.message}`);
@@ -219,6 +250,8 @@ export function createApp(options = {}) {
     queue.posts[idx] = {
       ...queue.posts[idx],
       ...req.body,
+      dryRunAt: null,
+      lastError: null,
       updatedAt: new Date().toISOString(),
     };
     store.saveQueue();
@@ -389,7 +422,7 @@ if (isMain) {
     });
 
     const shutdown = () => {
-      scheduler.stop();
+      scheduler.dispose();
       server.close(() => process.exit(0));
     };
     process.on('SIGINT', shutdown);

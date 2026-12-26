@@ -2,7 +2,10 @@ import { publishPostToLinkedIn } from './linkedin.js';
 
 export function createScheduler(store, { pollIntervalMs = 15000, publisher = publishPostToLinkedIn } = {}) {
   let timer = null;
-  let running = Boolean(store.getQueue()?.bot?.enabled);
+  // Read from the queue every time: the saved value arrives from the database after startup.
+  const isRunning = () => Boolean(store.getQueue()?.bot?.enabled);
+  // Posts later than this are held back instead of all firing at once.
+  const maxLateMs = Number(process.env.MAX_LATE_HOURS || 26) * 3600000;
   let isTicking = false;
   const inFlight = new Set();
 
@@ -18,22 +21,41 @@ export function createScheduler(store, { pollIntervalMs = 15000, publisher = pub
     }
 
     inFlight.add(post.id);
+    const claimKey = `${post.id}:${post.scheduledAt}`;
+    let claimed = false;
     try {
       const env = store.getEnv();
+      if (env.dryRun === false && store.db) {
+        claimed = await store.db.claimPost(claimKey);
+        if (!claimed) {
+          throw new Error('Already sent or being sent. Check LinkedIn, then change the time to send again.');
+        }
+      }
       const result = await publisher(post, env, store.assetsDir, store.db);
-      post.status = 'posted';
-      post.postedAt = new Date().toISOString();
-      post.linkedinPostUrn = result.urn;
+      if (result.dryRun) {
+        // A simulation must not use up the post: it stays unposted for the live run.
+        post.dryRunAt = new Date().toISOString();
+      } else {
+        post.status = 'posted';
+        post.postedAt = new Date().toISOString();
+        post.linkedinPostUrn = result.urn;
+      }
       post.lastError = null;
       post.updatedAt = new Date().toISOString();
 
       store.appendLog(
         result.dryRun ? 'info' : 'success',
-        `${result.dryRun ? '[DRY-RUN]' : '[LIVE]'} Published ${post.id} (${post.account}) -> ${result.urn}`
+        `${result.dryRun ? '[DRY-RUN] Simulated' : '[LIVE] Published'} ${post.id} (${post.account}) -> ${result.urn}`
       );
       store.saveQueue();
+      await store.flush();
       return { post, result };
     } catch (err) {
+      if (claimed && !err.uncertain && post.status !== 'posted') {
+        await store.db.releasePost(claimKey);
+      }
+      // Stop automatic retries; the owner re-confirms after fixing the cause.
+      if (post.status === 'confirmed') post.status = 'draft';
       post.lastError = err.message;
       post.updatedAt = new Date().toISOString();
       store.appendLog('error', `Failed to publish ${post.id}: ${err.message}`);
@@ -55,8 +77,9 @@ export function createScheduler(store, { pollIntervalMs = 15000, publisher = pub
         .filter((p) => {
           if (p.status !== 'confirmed') return false;
           if (inFlight.has(p.id)) return false;
+          if (p.dryRunAt && store.getEnv().dryRun !== false) return false;
           const ts = Date.parse(p.scheduledAt);
-          return Number.isFinite(ts) && ts <= now;
+          return Number.isFinite(ts) && ts <= now && now - ts <= maxLateMs;
         })
         .sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt));
 
@@ -83,49 +106,44 @@ export function createScheduler(store, { pollIntervalMs = 15000, publisher = pub
     }
   }
 
-  function start() {
-    running = true;
+  function setEnabled(enabled, message) {
     const queue = store.getQueue();
-    queue.bot = queue.bot || {};
-    queue.bot.enabled = true;
-    store.appendLog('info', 'Auto-Publishing Scheduler started.');
+    queue.bot = { ...queue.bot, enabled };
+    store.appendLog('info', message);
     store.saveQueue();
+  }
 
-    if (!timer) {
-      timer = setInterval(() => {
-        if (running) {
-          runTick({ trigger: 'auto' }).catch(() => {});
-        }
-      }, pollIntervalMs);
-      if (typeof timer.unref === 'function') timer.unref();
-    }
-    // Run an immediate check when started
-    runTick({ trigger: 'auto' }).catch(() => {});
-    return running;
+  async function autoTick() {
+    if (isTicking) return;
+    await store.refresh();
+    if (isRunning()) await runTick({ trigger: 'auto' });
+  }
+
+  const logError = (err) => console.error('Scheduler error:', err.message);
+
+  // Long-running servers poll here; on Vercel an external cron calls /api/cron/tick.
+  if (!process.env.VERCEL) {
+    timer = setInterval(() => autoTick().catch(logError), pollIntervalMs);
+    timer.unref?.();
+  }
+
+  function start() {
+    setEnabled(true, 'Auto-Publishing Scheduler started.');
+    if (!process.env.VERCEL) runTick({ trigger: 'auto' }).catch(logError);
+    return true;
   }
 
   function stop() {
-    running = false;
-    const queue = store.getQueue();
-    queue.bot = queue.bot || {};
-    queue.bot.enabled = false;
-    store.appendLog('info', 'Auto-Publishing Scheduler paused.');
-    store.saveQueue();
-    if (timer) {
-      clearInterval(timer);
-      timer = null;
-    }
-    return running;
-  }
-
-  if (running) {
-    start();
+    setEnabled(false, 'Auto-Publishing Scheduler paused.');
+    return false;
   }
 
   return {
-    isRunning: () => running,
+    isRunning,
     start,
     stop,
+    // Shutdown only clears the timer, so the bot is still enabled after a restart.
+    dispose: () => clearInterval(timer),
     toggle: (enabled) => (enabled ? start() : stop()),
     runTick,
     publishSinglePost,

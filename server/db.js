@@ -89,7 +89,22 @@ export function createNeonDb(databaseUrl) {
       accounts: queue.accounts || undefined,
     };
 
-    await pool.query(
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query("SELECT pg_advisory_xact_lock(hashtext('queue_state'))");
+      await writeQueue(client, queue, meta);
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async function writeQueue(client, queue, meta) {
+    await client.query(
       `INSERT INTO bot_state (key, value, updated_at)
        VALUES ('queue_meta', $1::jsonb, NOW())
        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
@@ -100,14 +115,14 @@ export function createNeonDb(databaseUrl) {
     const currentIds = posts.map((p) => p.id);
 
     if (currentIds.length > 0) {
-      await pool.query('DELETE FROM posts WHERE NOT (id = ANY($1::text[]))', [currentIds]);
+      await client.query('DELETE FROM posts WHERE NOT (id = ANY($1::text[]))', [currentIds]);
     } else {
-      await pool.query('DELETE FROM posts');
+      await client.query('DELETE FROM posts');
     }
 
     for (let i = 0; i < posts.length; i++) {
       const p = posts[i];
-      await pool.query(
+      await client.query(
         `INSERT INTO posts (id, sequence, day, account, status, scheduled_at, data, updated_at)
          VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, NOW())
          ON CONFLICT (id) DO UPDATE SET
@@ -129,6 +144,19 @@ export function createNeonDb(databaseUrl) {
         ]
       );
     }
+  }
+
+  // Atomic across serverless instances: only one caller can claim a given post slot.
+  async function claimPost(key) {
+    const res = await pool.query(
+      `INSERT INTO bot_state (key, value) VALUES ($1, 'true'::jsonb) ON CONFLICT (key) DO NOTHING`,
+      [`claim:${key}`]
+    );
+    return res.rowCount === 1;
+  }
+
+  async function releasePost(key) {
+    await pool.query('DELETE FROM bot_state WHERE key = $1', [`claim:${key}`]);
   }
 
   async function appendLog(level, message) {
@@ -178,6 +206,8 @@ export function createNeonDb(databaseUrl) {
     ping,
     loadQueueState,
     saveQueueState,
+    claimPost,
+    releasePost,
     appendLog,
     saveSettings,
     loadSettings,

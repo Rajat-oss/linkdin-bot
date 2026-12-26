@@ -49,6 +49,10 @@ export default function SettingsPage({
     if (env.organizationUrn) setOrganizationUrn(env.organizationUrn);
   }, [env]);
 
+  const daysLeft = env.tokenExpiresAt
+    ? Math.floor((Date.parse(env.tokenExpiresAt) - Date.now()) / 86400000)
+    : null;
+
   const handleSave = () => {
     onSaveSettings({
       dryRun,
@@ -90,6 +94,14 @@ export default function SettingsPage({
                 </>
               )}
             </div>
+
+            {daysLeft !== null && (
+              <div className={daysLeft < 7 ? 'error-banner' : 'setting-row'} style={{ fontSize: 12 }}>
+                {daysLeft < 0
+                  ? 'LinkedIn access has expired. Click Connect LinkedIn OAuth to reconnect.'
+                  : `LinkedIn access expires in ${daysLeft} days (${new Date(env.tokenExpiresAt!).toLocaleDateString('en-IN')}).${daysLeft < 7 ? ' Reconnect now.' : ''}`}
+              </div>
+            )}
 
             <div className="setting-row">
               <div>
